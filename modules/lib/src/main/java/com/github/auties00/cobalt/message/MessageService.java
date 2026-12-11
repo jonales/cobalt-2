@@ -181,4 +181,25 @@ public interface MessageService {
      * @param peerDevices the peer's per-device LID JIDs; never {@code null}, never empty
      */
     record CallPeerAddressing(Jid peer, List<Jid> peerDevices) {}
+
+    /**
+     * Returns a one-to-one message this account sent recently, kept so a retry receipt can find it.
+     *
+     * @param id the message id
+     * @return the message, or empty when it is no longer kept
+     * @see MessageSendingService#findRecentUserMessage(String)
+     */
+    default java.util.Optional<ChatMessageInfo> findRecentUserMessage(String id) {
+        return java.util.Optional.empty();
+    }
+
+    /**
+     * Re-encrypts a one-to-one message for the device that sent a retry receipt and sends it to
+     * that device only.
+     *
+     * @see MessageSendingService#resendUserMessage(Jid, ChatMessageInfo, int)
+     */
+    default AckResult resendUserMessage(Jid requester, ChatMessageInfo messageInfo, int retryCount) {
+        throw new UnsupportedOperationException("resendUserMessage");
+    }
 }

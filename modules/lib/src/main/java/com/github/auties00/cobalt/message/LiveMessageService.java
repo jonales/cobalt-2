@@ -153,6 +153,16 @@ public final class LiveMessageService implements MessageService {
     }
 
     @Override
+    public java.util.Optional<ChatMessageInfo> findRecentUserMessage(String id) {
+        return sendingService.findRecentUserMessage(id);
+    }
+
+    @Override
+    public AckResult resendUserMessage(Jid requester, ChatMessageInfo messageInfo, int retryCount) {
+        return sendingService.resendUserMessage(requester, messageInfo, retryCount);
+    }
+
+    @Override
     public LinkedMessageInfo process(Stanza stanza) {
         return receivingService.process(stanza);
     }

@@ -244,6 +244,25 @@ public final class LiveMessageSendingService implements MessageSendingService {
     private final PeerMessageSender peerSender;
 
     /**
+     * How many recently sent one-to-one messages are kept for retry receipts.
+     */
+    private static final int RECENT_USER_MESSAGES = 256;
+
+    /**
+     * The last {@value #RECENT_USER_MESSAGES} one-to-one messages sent, by id. The send path does
+     * not add outgoing messages to the store, so without this a retry receipt never found the
+     * message to send again (observed live on 2026-12-11: the recipient asked twice and the
+     * message stayed "waiting for this message").
+     */
+    private final java.util.Map<String, ChatMessageInfo> recentUserMessages =
+            java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>(16, 0.75f, false) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, ChatMessageInfo> eldest) {
+                    return size() > RECENT_USER_MESSAGES;
+                }
+            });
+
+    /**
      * Reaches shared services not already injected into the sub-senders.
      */
     private final LinkedWhatsAppClient client;
@@ -427,6 +446,10 @@ public final class LiveMessageSendingService implements MessageSendingService {
                 }
             };
             rememberSentPoll(messageInfo);
+            if (messageInfo instanceof ChatMessageInfo chatMessage
+                    && (parentJid.hasUserServer() || parentJid.hasLidServer())) {
+                recentUserMessages.put(messageId, chatMessage);
+            }
             // Hand the local user's own trusted-contact token to a one-to-one peer after a non-protocol
             // message, matching WAWebSendMsgJob, so the peer keeps a current token across identity
             // rotations; the issue is gated to at most once per sender bucket. Fire-and-forget on a
@@ -959,6 +982,18 @@ public final class LiveMessageSendingService implements MessageSendingService {
 
     @WhatsAppWebExport(moduleName = "WAWebSendAppStateSyncMsgJob", exports = "encryptAndSendKeyMsg",
             adaptation = WhatsAppAdaptation.DIRECT)
+    @Override
+    public java.util.Optional<ChatMessageInfo> findRecentUserMessage(String id) {
+        return id == null ? java.util.Optional.empty() : java.util.Optional.ofNullable(recentUserMessages.get(id));
+    }
+
+    @Override
+    public AckResult resendUserMessage(Jid requester, ChatMessageInfo messageInfo, int retryCount) {
+        Objects.requireNonNull(requester, "requester");
+        Objects.requireNonNull(messageInfo, "messageInfo");
+        return userSender.resendToDevice(requester, messageInfo, retryCount);
+    }
+
     @Override
     public AckResult sendPeer(Jid targetDevice, ChatMessageInfo messageInfo) {
         Objects.requireNonNull(targetDevice, "targetDevice");

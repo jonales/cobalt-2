@@ -128,4 +128,27 @@ public interface MessageSendingService {
      * @throws NullPointerException if any argument is {@code null}
      */
     AckResult sendPeer(Jid targetDevice, ChatMessageInfo messageInfo);
+
+    /**
+     * Returns a one-to-one message this account sent recently, kept so a retry receipt can find it.
+     *
+     * @param id the message id
+     * @return the message, or empty when it is no longer kept
+     */
+    default java.util.Optional<ChatMessageInfo> findRecentUserMessage(String id) {
+        return java.util.Optional.empty();
+    }
+
+    /**
+     * Re-encrypts a one-to-one message for the device that sent a retry receipt and sends it to
+     * that device only.
+     *
+     * @param requester   the device that asked for the message again
+     * @param messageInfo the original outbound message
+     * @param retryCount  the retry count of the receipt
+     * @return the parsed server {@link AckResult}
+     */
+    default AckResult resendUserMessage(Jid requester, ChatMessageInfo messageInfo, int retryCount) {
+        throw new UnsupportedOperationException("resendUserMessage");
+    }
 }

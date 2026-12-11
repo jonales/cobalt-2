@@ -607,6 +607,70 @@ final class UserMessageSender extends MessageSender<ChatMessageInfo> {
     }
 
     /**
+     * Re-encrypts a one-to-one message for the single device that asked for it with a retry
+     * receipt, and sends it to that device only.
+     *
+     * <p>The requesting device could not decrypt the first copy, usually because the session it
+     * holds for this account is not the one used to encrypt (a contact that moved to LID
+     * addressing answers from its LID device, while the message went out through the phone-number
+     * session). From the second attempt onward, or when there is no session for the device, the
+     * session is dropped and rebuilt from a freshly fetched pre-key bundle, so the copy goes out as
+     * a {@code pkmsg} the device can always open. The stanza names the device in {@code to}, turns
+     * the server fanout off and carries the retry count on {@code <enc>}.
+     *
+     * @implNote
+     * This implementation follows the resend branch of WA Web's {@code WAWebHandleRetryRequest}
+     * (encrypt for the requester only, {@code device_fanout="false"}, {@code count} on the
+     * envelope). A self device (another device of this account) receives the
+     * {@code DeviceSentMessage} wrapper, as on the first send.
+     *
+     * @param requester   the device that sent the retry receipt
+     * @param messageInfo the original outbound message
+     * @param retryCount  the {@code count} of the retry receipt
+     * @return the parsed server {@link AckResult}
+     */
+    @WhatsAppWebExport(moduleName = "WAWebHandleRetryRequest", exports = "handleRetryRequest",
+            adaptation = WhatsAppAdaptation.ADAPTED)
+    AckResult resendToDevice(Jid requester, ChatMessageInfo messageInfo, int retryCount) {
+        var chatJid = messageInfo.key().parentJid().orElseThrow();
+        return enqueue(chatJid.toString(), () -> {
+            var hasSession = store.signalStore().findSessionByAddress(requester.toSignalAddress()).isPresent();
+            deviceService.ensureSessions(List.of(requester), retryCount >= 2 || !hasSession);
+            var container = messageInfo.message();
+            var senderIcdc = deviceService.computeIcdc(requireSelfJid()).orElse(null);
+            var recipientIcdc = deviceService.computeIcdc(chatJid).orElse(null);
+            var payloads = encryptForDevices(encryption, List.of(requester), container, chatJid, senderIcdc,
+                    recipientIcdc);
+            if (payloads.isEmpty()) {
+                throw new WhatsAppMessageException.Send.Unknown(
+                        "Encryption failed for the retry of " + messageInfo.key().id().orElse(null), null);
+            }
+            var payload = payloads.getFirst();
+            var encNode = new StanzaBuilder()
+                    .description("enc")
+                    .attribute("v", String.valueOf(MessageEncryption.CIPHERTEXT_VERSION))
+                    .attribute("type", payload.type().protocolValue())
+                    .attribute("count", retryCount)
+                    .content(payload.ciphertext())
+                    .build();
+            var identityNode = payload.isPreKeyMessage() ? buildIdentityNode() : null;
+            var stanza = new StanzaBuilder()
+                    .description("message")
+                    .attribute("id", messageInfo.key().id().orElseThrow())
+                    .attribute("to", requester)
+                    .attribute("type", resolveStanzaType(container))
+                    .attribute("device_fanout", "false")
+                    .content(encNode, identityNode);
+            if (Log.DEBUG) {
+                LOGGER.log(Level.DEBUG, "resending {0} to {1} for retry #{2} as {3}",
+                        messageInfo.key().id().orElse(null), requester, retryCount, payload.type());
+            }
+            flushStore();
+            return AckParser.parse(client.sendNode(stanza));
+        });
+    }
+
+    /**
      * Builds the complete chat fanout stanza.
      *
      * <p>Resolves every attribute and child stanza ({@code type}, {@code edit},

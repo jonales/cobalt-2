@@ -605,6 +605,12 @@ public final class MessageReceiptStreamHandler extends SocketStreamHandler.Concu
         var target = retryTargetChat(from, stanza.getAttributeAsJid("recipient").orElse(null),
                 account.jid().orElse(null), account.lid().orElse(null));
         var message = findRetryMessage(target, participant, originalId);
+        if (message == null && target != null && (target.hasUserServer() || target.hasLidServer())) {
+            // Sent messages are not in the store (only polls are): the sending service keeps the
+            // recent one-to-one sends. Looking up by id also covers a retry that comes from the
+            // contact's LID while the chat is keyed by the phone number.
+            message = messageService.findRecentUserMessage(originalId).orElse(null);
+        }
         if (message == null) {
             emitRetryReject(requester, from, retryCount, null, RetryRejectReason.MESSAGE_NOT_EXIST);
             return;
@@ -623,6 +629,12 @@ public final class MessageReceiptStreamHandler extends SocketStreamHandler.Concu
 
         var parentJid = message.key().parentJid().orElse(null);
         if (parentJid == null || isBroadcastSelfRetry(message, from, participant)) {
+            return;
+        }
+
+        if (message instanceof ChatMessageInfo chatMessage
+                && (parentJid.hasUserServer() || parentJid.hasLidServer())) {
+            messageService.resendUserMessage(requester, chatMessage, retryCount);
             return;
         }
 
