@@ -171,6 +171,44 @@ class UserMessageSenderTest {
                 "ensureSessions must receive the fanout device list");
     }
 
+    @Test
+    @DisplayName("retry: a PN chat message is re-encrypted only for the LID device that asked, without fanout")
+    void retryResendGoesOnlyToTheRequestingDevice() {
+        var peerPn = Jid.of("5561924960401@s.whatsapp.net");
+        var senderStore = MessageFixtures.temporaryStore(SELF_PN, SELF_LID);
+        var recipient = MessageFixtures.temporaryStore(SELF_PN, SELF_LID);
+        TestSignalSession.establishSession(senderStore, PEER_DEVICE_PRIMARY, recipient);
+
+        var captured = new AtomicReference<Stanza>();
+        var ensureCalls = new ArrayList<Collection<Jid>>();
+        var client = clientWithCapture(senderStore, captured);
+        var sender = userMessageSender(client, senderStore,
+                StubDeviceService.create()
+                        .withUserFanout(chat -> {
+                            throw new AssertionError("a retry must not resolve the chat fanout");
+                        })
+                        .withEnsureSessions(devices -> {
+                            ensureCalls.add(devices);
+                            return 0;
+                        }));
+
+        var info = chatMessage("3EB0RETRY01", peerPn, LinkedMessageContainer.of("primeira"));
+        var ack = sender.resendToDevice(PEER_DEVICE_PRIMARY, info, 1);
+
+        assertTrue(ack.isSuccess());
+        assertEquals(List.of(List.of(PEER_DEVICE_PRIMARY)), ensureCalls);
+        var stanza = captured.get();
+        assertEquals("3EB0RETRY01", stanza.getAttributeAsString("id").orElseThrow());
+        assertEquals(PEER_DEVICE_PRIMARY.toString(), stanza.getAttributeAsString("to").orElseThrow(),
+                "the copy goes to the device that asked for it");
+        assertEquals("false", stanza.getAttributeAsString("device_fanout").orElseThrow());
+        assertFalse(stanza.getChild("participants").isPresent(), "one device, no <participants>");
+        var enc = stanza.getChild("enc").orElseThrow();
+        assertEquals("1", enc.getAttributeAsString("count").orElseThrow());
+        assertEquals("pkmsg", enc.getAttributeAsString("type").orElseThrow());
+        assertTrue(stanza.getChild("device-identity").isPresent());
+    }
+
     // The returned ack carries only the t attribute, which AckParser reads as
     // a success result.
     private static TestWhatsAppClient clientWithCapture(LinkedWhatsAppStore store, AtomicReference<Stanza> capturedStanza) {

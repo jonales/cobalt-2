@@ -3,6 +3,7 @@ package com.github.auties00.cobalt.media.transcode.text.link;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -56,5 +57,28 @@ class LinkifyTest {
     void unknownTldRejected() {
         assertTrue(Linkify.findLink("hit example.notatld page", false).isEmpty(),
                 "non-TLD extensions are not URL candidates");
+    }
+
+    @Test
+    @DisplayName("a link with a path keeps the path (the component index skips the TLD group)")
+    void linkWithPath() {
+        var match = Linkify.findLink("veja https://www.mercadolivre.com.br/vendas/123/detalhe agora", false)
+                .orElseThrow();
+        assertEquals("https://www.mercadolivre.com.br/vendas/123/detalhe", match.url());
+        assertEquals("/vendas/123/detalhe", match.path());
+    }
+
+    @Test
+    @DisplayName("a link with a query keeps the query")
+    void linkWithQuery() {
+        var match = Linkify.findLink("https://example.com/busca?q=1", false).orElseThrow();
+        assertEquals("https://example.com/busca?q=1", match.url());
+    }
+
+    @Test
+    @DisplayName("a link with an anchor keeps the anchor")
+    void linkWithAnchor() {
+        var match = Linkify.findLink("https://example.com/doc#parte", false).orElseThrow();
+        assertEquals("https://example.com/doc#parte", match.url());
     }
 }

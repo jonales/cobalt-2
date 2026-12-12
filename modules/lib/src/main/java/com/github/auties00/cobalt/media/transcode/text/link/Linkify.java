@@ -567,12 +567,12 @@ public final class Linkify {
         }
         var a = fullMatch;
         if (lastComponentGroup != 0) {
-            var lastComponent = components[lastComponentGroup - GROUP_SCHEME];
+            var lastComponent = components[componentIndex(lastComponentGroup)];
             var probe = matchStart + preLength - 1;
             if (lastComponent.endsWith("_") && probe >= 0 && probe < a.length() && a.charAt(probe) == '_') {
                 a = a.substring(0, a.length() - 1);
                 lastComponent = lastComponent.substring(0, lastComponent.length() - 1);
-                components[lastComponentGroup - GROUP_SCHEME] = lastComponent;
+                components[componentIndex(lastComponentGroup)] = lastComponent;
             }
             var pending = new ArrayDeque<Integer>();
             var expectedCloser = 0;
@@ -602,7 +602,7 @@ public final class Linkify {
                         if (g == GROUP_TLD) {
                             continue;
                         }
-                        var part = components[g - GROUP_SCHEME];
+                        var part = components[componentIndex(g)];
                         if (part != null && !part.isEmpty()) {
                             rebuilt.append(part);
                         }
@@ -654,6 +654,15 @@ public final class Linkify {
                 components[6],
                 hasExplicitHttp
         );
+    }
+
+    /**
+     * Position of a capture group in the {@code components} array built by {@code build}. The array holds every
+     * group from {@link #GROUP_SCHEME} to {@link #GROUP_ANCHOR} except {@link #GROUP_TLD}, so the groups after the
+     * TLD sit one slot earlier than {@code group - GROUP_SCHEME}.
+     */
+    private static int componentIndex(int group) {
+        return group - GROUP_SCHEME - (group > GROUP_TLD ? 1 : 0);
     }
 
     /**
