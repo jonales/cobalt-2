@@ -188,14 +188,36 @@ final class UserMessageSender extends MessageSender<ChatMessageInfo> {
      * reacts to the server ack by triggering a LID refresh (when the server sets
      * {@code refresh_lid="true"}) and/or a phash-mismatch resend to the delta
      * devices.
+     *
+     * <p>When no device of the recipient can be encrypted for by phone number, the message goes out
+     * through the recipient's LID; if that fails too, nothing is sent.
      */
     @WhatsAppWebExport(moduleName = "WAWebSendUserMsgJob", exports = "encryptAndSendUserMsg",
             adaptation = WhatsAppAdaptation.DIRECT)
     @Override
     AckResult doSend(Jid chatJid, ChatMessageInfo messageInfo) {
         var routedChatJid = maybeReplaceWidWithAccountLid(chatJid);
-
         var fanoutDevices = deviceService.getUserFanout(routedChatJid, null);
+        var payloads = encryptForChat(routedChatJid, messageInfo, fanoutDevices);
+
+        if (!reachesRecipient(fanoutDevices, payloads)) {
+            var phoneJid = routedChatJid;
+            routedChatJid = phoneJid.hasUserServer()
+                    ? deviceService.queryUserLid(phoneJid).map(Jid::toUserJid).orElse(null)
+                    : null;
+            if (routedChatJid != null) {
+                if (Log.DEBUG) {
+                    LOGGER.log(Level.DEBUG, "no keys for {0} by phone number, sending through {1}",
+                            phoneJid, routedChatJid);
+                }
+                fanoutDevices = deviceService.getUserFanout(routedChatJid, null);
+                payloads = encryptForChat(routedChatJid, messageInfo, fanoutDevices);
+            }
+            if (routedChatJid == null || !reachesRecipient(fanoutDevices, payloads)) {
+                throw new WhatsAppMessageException.Send.Unknown(
+                        "Encryption failed for every recipient device of " + phoneJid, null);
+            }
+        }
 
         if (Log.DEBUG) {
             LOGGER.log(Level.DEBUG, "sending user message {0} to {1}, devices={2}",
@@ -204,13 +226,15 @@ final class UserMessageSender extends MessageSender<ChatMessageInfo> {
 
         store.chatStore().createOrMergeReceiptRecords(messageInfo.key().id().orElseThrow(), fanoutDevices);
 
-        var ack = encryptBuildAndSend(routedChatJid, messageInfo, fanoutDevices, false);
+        var ack = buildAndSend(routedChatJid, messageInfo, payloads, fanoutDevices, false);
 
         maybeRefreshLid(routedChatJid, ack);
 
         if (ack instanceof MessageAck messageAck) {
-            messageAck.phash().ifPresent(serverPhash ->
-                    handlePhashMismatch(routedChatJid, messageInfo, fanoutDevices, serverPhash));
+            var serverPhash = messageAck.phash().orElse(null);
+            if (serverPhash != null) {
+                handlePhashMismatch(routedChatJid, messageInfo, fanoutDevices, serverPhash);
+            }
         }
 
         maybeEmitBuyerInteraction(chatJid, messageInfo);
@@ -549,8 +573,60 @@ final class UserMessageSender extends MessageSender<ChatMessageInfo> {
     }
 
     /**
-     * Encrypts the message for every supplied device, builds and dispatches the
-     * chat fanout stanza, and parses the server ack.
+     * Returns whether the given device belongs to this account, by phone number or by LID.
+     *
+     * @param jid the user or device
+     * @return {@code true} if it is one of our own
+     */
+    private boolean isSelfUser(Jid jid) {
+        var user = jid.toUserJid();
+        return store.accountStore().jid().map(Jid::toUserJid).filter(user::equals).isPresent()
+                || store.accountStore().lid().map(Jid::toUserJid).filter(user::equals).isPresent();
+    }
+
+    /**
+     * Returns whether at least one device of the peer got an encrypted copy.
+     *
+     * <p>The copies for our own devices do not count: a message only they can read must not be sent.
+     * A chat whose fanout only has our own devices (a message to self) is always reached.
+     *
+     * @param devices  the fanout devices
+     * @param payloads the copies that could be encrypted
+     * @return {@code true} if the message can be sent
+     */
+    private boolean reachesRecipient(Collection<Jid> devices, List<MessageEncryptedPayload> payloads) {
+        if (devices.stream().allMatch(this::isSelfUser)) {
+            return !payloads.isEmpty();
+        }
+        return payloads.stream()
+                .map(MessageEncryptedPayload::recipientJid)
+                .anyMatch(device -> device != null && !isSelfUser(device));
+    }
+
+    /**
+     * Establishes the missing sessions and encrypts the message for every supplied device.
+     *
+     * @param chatJid     the target chat {@link Jid}
+     * @param messageInfo the outgoing {@link ChatMessageInfo}
+     * @param devices     the device {@link Jid}s to encrypt for
+     * @return the copies that could be encrypted; devices that failed are left out
+     */
+    private List<MessageEncryptedPayload> encryptForChat(
+            Jid chatJid,
+            ChatMessageInfo messageInfo,
+            Collection<Jid> devices
+    ) {
+        var depletedPrekeyCount = deviceService.ensureSessions(devices);
+        emitPrekeysDepletionEvents(depletedPrekeyCount, MessageType.INDIVIDUAL, null);
+        var senderIcdc = deviceService.computeIcdc(requireSelfJid())
+                .orElse(null);
+        var recipientIcdc = deviceService.computeIcdc(chatJid)
+                .orElse(null);
+        return encryptForDevices(encryption, devices, messageInfo.message(), chatJid, senderIcdc, recipientIcdc);
+    }
+
+    /**
+     * Builds and dispatches the chat fanout stanza, and parses the server ack.
      *
      * <p>Used both for the initial send and the phash-mismatch resend; the
      * {@code isResend} flag controls the {@code device_fanout="false"} attribute
@@ -558,29 +634,22 @@ final class UserMessageSender extends MessageSender<ChatMessageInfo> {
      *
      * @param chatJid     the target chat {@link Jid}
      * @param messageInfo the outgoing {@link ChatMessageInfo}
-     * @param devices     the device {@link Jid}s to encrypt for
+     * @param payloads    the encrypted copies, one per device
+     * @param devices     the device {@link Jid}s the copies were meant for
      * @param isResend    {@code true} when this is a phash-mismatch resend
      * @return the parsed {@link AckResult}
-     * @throws WhatsAppMessageException.Send.Unknown if encryption fails for every
-     *                                               device or the ack carries an
+     * @throws WhatsAppMessageException.Send.Unknown if there is no copy to send or the ack carries an
      *                                               error
      */
     @WhatsAppWebExport(moduleName = "WAWebSendMsgToDeviceList", exports = "sendMsgToDeviceList",
             adaptation = WhatsAppAdaptation.DIRECT)
-    private AckResult encryptBuildAndSend(
+    private AckResult buildAndSend(
             Jid chatJid,
             ChatMessageInfo messageInfo,
+            List<MessageEncryptedPayload> payloads,
             Collection<Jid> devices,
             boolean isResend
     ) {
-        var container = messageInfo.message();
-        var depletedPrekeyCount = deviceService.ensureSessions(devices);
-        emitPrekeysDepletionEvents(depletedPrekeyCount, MessageType.INDIVIDUAL, null);
-        var senderIcdc = deviceService.computeIcdc(requireSelfJid())
-                .orElse(null);
-        var recipientIcdc = deviceService.computeIcdc(chatJid)
-                .orElse(null);
-        var payloads = encryptForDevices(encryption, devices, container, chatJid, senderIcdc, recipientIcdc);
         if (payloads.isEmpty()) {
             if (Log.WARNING) {
                 LOGGER.log(Level.WARNING, "encryption failed for all devices targeting {0}", chatJid);
@@ -939,7 +1008,7 @@ final class UserMessageSender extends MessageSender<ChatMessageInfo> {
      *
      * <p>Emits the {@code MdDeviceSyncAck} WAM event, refreshes the device fanout
      * via {@link DeviceService#getUserFanout}, and dispatches the resend via
-     * {@link #encryptBuildAndSend} with the resend flag set so the wire stanza
+     * {@link #buildAndSend} with the resend flag set so the wire stanza
      * carries {@code device_fanout="false"}.
      *
      * @param chatJid         the target chat {@link Jid}
@@ -987,7 +1056,7 @@ final class UserMessageSender extends MessageSender<ChatMessageInfo> {
             LOGGER.log(Level.DEBUG, "resending to {0} new devices for {1}", deltaDevices.size(), chatJid);
         }
 
-        encryptBuildAndSend(chatJid, messageInfo, deltaDevices, true);
+        buildAndSend(chatJid, messageInfo, encryptForChat(chatJid, messageInfo, deltaDevices), deltaDevices, true);
     }
 
     /**

@@ -73,6 +73,20 @@ class ChatFanoutStanzaTest {
     }
 
     // 479 guard: pre-fix the server rejected PN-form participant JIDs on a LID outer chat.
+    @Test
+    @DisplayName("the copy for our own phone alone never becomes the recipient's <enc>")
+    void lonelyOwnCopyStaysUnderParticipants() {
+        var ownPhone = Jid.of("12025550100@s.whatsapp.net");
+        var payloads = List.of(
+                new MessageEncryptedPayload(MessageEncryptionType.MSG, CIPHERTEXT, ownPhone));
+        var stanza = build(Jid.of("5561924960401@s.whatsapp.net"), "text", payloads, null, null);
+
+        assertFalse(stanza.getChild("enc").isPresent(),
+                "a top-level <enc> is read by the recipient, who cannot decrypt our own copy");
+        var to = stanza.getChild("participants").orElseThrow().getChild("to").orElseThrow();
+        assertEquals(ownPhone.toString(), to.getAttributeAsString("jid").orElseThrow());
+    }
+
     // Every payload's recipientJid is LID-projected upstream in DeviceService.getUserFanout
     // before ChatFanoutStanza sees it; this test pins that invariant.
     @Test

@@ -128,7 +128,8 @@ public final class ChatFanoutStanza {
         var singlePrimary = payloads.size() == 1
                 && payloads.getFirst().recipientJid() != null
                 && payloads.getFirst().recipientJid().device() == 0
-                && !isBotRelated;
+                && !isBotRelated
+                && !isCopyForAnotherUser(chatJid, payloads.getFirst().recipientJid());
 
         var needsIdentity = ParticipantsStanza.requiresIdentityNode(payloads);
 
@@ -243,6 +244,22 @@ public final class ChatFanoutStanza {
                 reportingStanza, senderContentBinding, botMetadataStanza,
                 tctokenStanza, null, ctwaStanza, groupDirectSkmsgStanza
         );
+    }
+
+    /**
+     * Returns whether a lone payload of a one-to-one chat belongs to somebody other than the peer.
+     *
+     * <p>A top-level {@code <enc>} carries no address, so the peer reads it as theirs. When the only
+     * copy that could be encrypted is the one for our own phone, it has to stay addressed under
+     * {@code <participants>}.
+     *
+     * @param chatJid      the chat the stanza is sent to
+     * @param recipientJid the device the lone payload was encrypted for
+     * @return {@code true} if the chat is one-to-one and the device is not the peer's
+     */
+    private static boolean isCopyForAnotherUser(Jid chatJid, Jid recipientJid) {
+        return (chatJid.hasUserServer() || chatJid.hasLidServer())
+                && !recipientJid.toUserJid().equals(chatJid.toUserJid());
     }
 
     /**

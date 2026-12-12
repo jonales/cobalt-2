@@ -37,6 +37,7 @@ public final class StubDeviceService implements DeviceService {
     private Function<Collection<Jid>, Set<Jid>> broadcastFanout;
     private Function<Collection<Jid>, Set<Jid>> statusFanout;
     private Function<Collection<Jid>, Integer> ensureSessions;
+    private Function<Jid, Optional<Jid>> userLid;
     private Function<Jid, Optional<IcdcResult>> computeIcdc;
     private Function<Collection<Jid>, List<DeviceList>> syncAndGetDeviceList;
 
@@ -120,6 +121,18 @@ public final class StubDeviceService implements DeviceService {
      */
     public StubDeviceService withEnsureSessions(Function<Collection<Jid>, Integer> handler) {
         this.ensureSessions = handler;
+        return this;
+    }
+
+    /**
+     * Installs the handler used by {@link #queryUserLid(Jid)}; when no handler is installed the stub
+     * returns {@link Optional#empty()}.
+     *
+     * @param handler the handler, keyed on phone-number JID
+     * @return this stub for chaining
+     */
+    public StubDeviceService withUserLid(Function<Jid, Optional<Jid>> handler) {
+        this.userLid = handler;
         return this;
     }
 
@@ -261,7 +274,7 @@ public final class StubDeviceService implements DeviceService {
 
     @Override
     public Optional<Jid> queryUserLid(Jid userPn) {
-        return Optional.empty();
+        return userLid == null ? Optional.empty() : userLid.apply(userPn);
     }
 
     @Override

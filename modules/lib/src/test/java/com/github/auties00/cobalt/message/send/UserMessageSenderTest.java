@@ -3,6 +3,7 @@ import com.github.auties00.cobalt.migration.LiveLidMigrationService;
 
 import com.github.auties00.cobalt.client.linked.TestWhatsAppClient;
 import com.github.auties00.cobalt.device.StubDeviceService;
+import com.github.auties00.cobalt.exception.linked.WhatsAppMessageException;
 import com.github.auties00.cobalt.message.MessageFixtures;
 import com.github.auties00.cobalt.message.TestSignalSession;
 import com.github.auties00.cobalt.message.send.crypto.MessageEncryption;
@@ -33,11 +34,15 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -207,6 +212,95 @@ class UserMessageSenderTest {
         assertEquals("1", enc.getAttributeAsString("count").orElseThrow());
         assertEquals("pkmsg", enc.getAttributeAsString("type").orElseThrow());
         assertTrue(stanza.getChild("device-identity").isPresent());
+    }
+
+    private static final Jid PEER_PN = Jid.of("5561924960401@s.whatsapp.net");
+    private static final Jid SELF_PHONE_PN = Jid.of("12025550100:0@s.whatsapp.net");
+    private static final Jid SELF_PHONE_LID = Jid.of("258252122116273:0@lid");
+
+    // The server refuses the pre-keys of a migrated contact by phone number: PEER_PN has no session.
+    private static LinkedWhatsAppStore storeWithMigratedPeer() {
+        var senderStore = MessageFixtures.temporaryStore(SELF_PN, SELF_LID);
+        TestSignalSession.establishSession(senderStore, SELF_PHONE_PN,
+                MessageFixtures.temporaryStore(SELF_PN, SELF_LID));
+        TestSignalSession.establishSession(senderStore, SELF_PHONE_LID,
+                MessageFixtures.temporaryStore(SELF_PN, SELF_LID));
+        TestSignalSession.establishSession(senderStore, PEER_DEVICE_PRIMARY,
+                MessageFixtures.temporaryStore(SELF_PN, SELF_LID));
+        return senderStore;
+    }
+
+    private static List<Jid> fanoutOf(Jid chat) {
+        return chat.hasLidServer()
+                ? List.of(PEER_DEVICE_PRIMARY, SELF_PHONE_LID)
+                : List.of(PEER_PN, SELF_PHONE_PN);
+    }
+
+    @Test
+    @DisplayName("migrated contact: without keys by phone number, the message goes out through the LID")
+    void fallsBackToTheLidWhenThePhoneNumberHasNoKeys() {
+        var senderStore = storeWithMigratedPeer();
+        var captured = new AtomicReference<Stanza>();
+        var sends = new AtomicInteger();
+        var client = clientWithCapture(senderStore, captured, sends);
+        var fanouts = new ArrayList<Jid>();
+        var sender = userMessageSender(client, senderStore, StubDeviceService.create()
+                .withUserFanout(chat -> {
+                    fanouts.add(chat);
+                    return fanoutOf(chat);
+                })
+                .withUserLid(pn -> Optional.of(PEER_LID)));
+
+        sender.send(PEER_PN, chatMessage("3EB0LID0001", PEER_PN, LinkedMessageContainer.of("primeira")));
+
+        assertEquals(List.of(PEER_PN, PEER_LID), fanouts);
+        assertEquals(1, sends.get(), "nothing goes out before the recipient has a copy");
+        var stanza = captured.get();
+        assertEquals(PEER_LID.toString(), stanza.getAttributeAsString("to").orElseThrow());
+        var recipients = stanza.getChild("participants").orElseThrow().streamChildren("to")
+                .map(to -> to.getAttributeAsString("jid").orElseThrow())
+                .toList();
+        assertEquals(List.of(PEER_DEVICE_PRIMARY.toString(), SELF_PHONE_LID.toString()), recipients);
+    }
+
+    @Test
+    @DisplayName("a message nobody but our own phone could read is refused, not sent")
+    void refusesWhenNoRecipientDeviceGotACopy() {
+        var senderStore = storeWithMigratedPeer();
+        var captured = new AtomicReference<Stanza>();
+        var client = clientWithCapture(senderStore, captured);
+        var sender = userMessageSender(client, senderStore,
+                StubDeviceService.create().withUserFanout(UserMessageSenderTest::fanoutOf));
+        var info = chatMessage("3EB0LID0003", PEER_PN, LinkedMessageContainer.of("perdida"));
+
+        assertThrows(WhatsAppMessageException.Send.class, () -> sender.send(PEER_PN, info));
+        assertNull(captured.get(), "no <message> may reach the socket");
+    }
+
+    @Test
+    @DisplayName("message to self: the own devices are the recipients")
+    void messageToSelfStillGoesOut() {
+        var senderStore = storeWithMigratedPeer();
+        var captured = new AtomicReference<Stanza>();
+        var client = clientWithCapture(senderStore, captured);
+        var sender = userMessageSender(client, senderStore,
+                StubDeviceService.create().withUserFanout(chat -> List.of(SELF_PHONE_PN)));
+
+        sender.send(SELF_PN, chatMessage("3EB0LID0004", SELF_PN, LinkedMessageContainer.of("nota")));
+
+        assertTrue(captured.get().getChild("enc").isPresent());
+    }
+
+    private static TestWhatsAppClient clientWithCapture(LinkedWhatsAppStore store,
+            AtomicReference<Stanza> capturedStanza, AtomicInteger sends) {
+        return TestWhatsAppClient.create()
+                .withStore(store)
+                .withAbPropsService(TestABPropsService.builder().build())
+                .withSendNodeHandler(nb -> {
+                    sends.incrementAndGet();
+                    capturedStanza.set(nb.build());
+                    return new StanzaBuilder().description("ack").attribute("t", 1700000000L).build();
+                });
     }
 
     // The returned ack carries only the t attribute, which AckParser reads as
