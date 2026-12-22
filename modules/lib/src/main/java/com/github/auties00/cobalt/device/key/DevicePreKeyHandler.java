@@ -708,9 +708,7 @@ public final class DevicePreKeyHandler {
 
         var usersNeedingKeys = new ArrayList<Jid>();
         for (var userJid : userJids) {
-            var primaryDeviceJid = userJid.toUserJid().withDevice(0);
-            var address = primaryDeviceJid.toSignalAddress();
-            if (store.signalStore().findIdentityByAddress(address).isEmpty()) {
+            if (!hasStoredIdentityOrAlternate(userJid)) {
                 usersNeedingKeys.add(userJid);
             }
         }
@@ -724,7 +722,40 @@ public final class DevicePreKeyHandler {
                     usersNeedingKeys.size(), userJids.size());
         }
 
-        var batches = batchUsers(usersNeedingKeys, MAX_DEVICES_PER_QUERY);
+        fetchIdentityKeyBatches(usersNeedingKeys);
+
+        var lidFallback = new ArrayList<Jid>();
+        for (var userJid : usersNeedingKeys) {
+            var bare = userJid.toUserJid();
+            if (bare.hasUserServer() && !hasStoredIdentityOrAlternate(bare)) {
+                store.contactStore().findLidByPhone(bare).ifPresent(lidFallback::add);
+            }
+        }
+        if (!lidFallback.isEmpty()) {
+            if (Log.DEBUG) {
+                LOGGER.log(Level.DEBUG, "retrying identity key prefetch via LID for {0} users", lidFallback.size());
+            }
+            fetchIdentityKeyBatches(lidFallback);
+        }
+    }
+
+    private boolean hasStoredIdentityOrAlternate(Jid userJid) {
+        var store = client.store();
+        var bare = userJid.toUserJid();
+        if (store.signalStore().findIdentityByAddress(bare.withDevice(0).toSignalAddress()).isPresent()) {
+            return true;
+        }
+        var alt = bare.hasUserServer()
+                ? store.contactStore().findLidByPhone(bare)
+                : bare.hasLidServer()
+                ? store.contactStore().findPhoneByLid(bare)
+                : java.util.Optional.<Jid>empty();
+        return alt.isPresent()
+                && store.signalStore().findIdentityByAddress(alt.get().withDevice(0).toSignalAddress()).isPresent();
+    }
+
+    private void fetchIdentityKeyBatches(List<Jid> users) {
+        var batches = batchUsers(users, MAX_DEVICES_PER_QUERY);
 
         // TODO: Use https://openjdk.org/jeps/505 when it comes out of preview
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {

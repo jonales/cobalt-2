@@ -611,8 +611,20 @@ public final class DeviceADVValidator {
             return Optional.empty();
         }
         var address = new SignalProtocolAddress(jid.user(), 0);
-        return store.signalStore().findIdentityByAddress(address)
+        var direct = store.signalStore().findIdentityByAddress(address)
                 .map(SignalIdentityKey::toEncodedPoint);
+        if (direct.isPresent()) {
+            return direct;
+        }
+        var userJid = jid.toUserJid();
+        var alternate = userJid.hasUserServer()
+                ? store.contactStore().findLidByPhone(userJid)
+                : userJid.hasLidServer()
+                ? store.contactStore().findPhoneByLid(userJid)
+                : Optional.<Jid>empty();
+        return alternate.flatMap(alt -> store.signalStore()
+                .findIdentityByAddress(new SignalProtocolAddress(alt.user(), 0))
+                .map(SignalIdentityKey::toEncodedPoint));
     }
 
     /**
