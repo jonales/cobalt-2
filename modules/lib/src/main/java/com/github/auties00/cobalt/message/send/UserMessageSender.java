@@ -1056,7 +1056,32 @@ final class UserMessageSender extends MessageSender<ChatMessageInfo> {
             LOGGER.log(Level.DEBUG, "resending to {0} new devices for {1}", deltaDevices.size(), chatJid);
         }
 
-        buildAndSend(chatJid, messageInfo, encryptForChat(chatJid, messageInfo, deltaDevices), deltaDevices, true);
+        var targetChatJid = chatJid;
+        var targetDevices = deltaDevices;
+        var payloads = encryptForChat(targetChatJid, messageInfo, targetDevices);
+        if (payloads.isEmpty() && chatJid.hasUserServer()) {
+            var lidChatJid = store.contactStore().findLidByPhone(chatJid.toUserJid())
+                    .or(() -> deviceService.queryUserLid(chatJid).map(Jid::toUserJid))
+                    .orElse(null);
+            if (lidChatJid != null) {
+                var peerUser = chatJid.toUserJid();
+                var selfLid = store.accountStore().lid().map(Jid::toUserJid).orElse(null);
+                targetDevices = deltaDevices.stream()
+                        .map(d -> d.toUserJid().equals(peerUser)
+                                ? lidChatJid.withDevice(d.device())
+                                : (selfLid != null && isSelfUser(d) ? selfLid.withDevice(d.device()) : d))
+                        .toList();
+                targetChatJid = lidChatJid;
+                payloads = encryptForChat(targetChatJid, messageInfo, targetDevices);
+            }
+        }
+        if (payloads.isEmpty()) {
+            if (Log.WARNING) {
+                LOGGER.log(Level.WARNING, "phash resend could not encrypt for any delta device of {0}", chatJid);
+            }
+            return;
+        }
+        buildAndSend(targetChatJid, messageInfo, payloads, targetDevices, true);
     }
 
     /**
